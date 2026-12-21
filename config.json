@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "enable": true,
+  "auto_inject": true,
+  "poll_ms": 1000,
+  "native_poll_ms": 120,
+  "release_hold_ms": 2000,
+  "fade_out_ms": 150,
+  "fade_in_ms": 450,
+  "reload_on_change": true,
+  "log_skills": true,
+  "minimize_to_tray": true
+}

@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "rules": [
+    {
+      "id": "default_rule",
+      "enabled": true,
+      "priority": 100,
+      "personality_id": 0,
+      "personality_name": "请填写：把 personality_id 改为我方角色 origin ID；0=任意友方",
+      "condition": {
+        "type": "skill_use",
+        "skill_id": 0,
+        "mode": "skill_only",
+        "skill_name": "请填写：把 skill_id 改为技能 ID 数字（见 native.log 中的 skillID）"
+      },
+      "target_map": "请填写：目标地图 preset 名或 !custom_ 背景名（不要带 BattleMapPreset_ 前缀）",
+      "map_size": 0,
+      "preserve_camera": true
+    }
+  ]
+}

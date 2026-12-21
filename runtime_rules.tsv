@@ -1,0 +1,7 @@
+version=2
+enabled=1
+poll_ms=120
+release_hold_ms=2000
+fade_out_ms=150
+fade_in_ms=450
+log_skills=1
