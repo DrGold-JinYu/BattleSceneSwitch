@@ -20,18 +20,6 @@ namespace BattleSceneSwitchHost
         public int FadeOutMs = 150;
         public int FadeInMs = 450;
 
-        public static readonly int[] FadeTimeChoices = { 0, 50, 150, 450, 1000, 2000 };
-
-        public static int NormalizeFadeMs(int milliseconds)
-        {
-            int best = FadeTimeChoices[0];
-            for (int i = 1; i < FadeTimeChoices.Length; i++)
-            {
-                if (Math.Abs(milliseconds - FadeTimeChoices[i]) < Math.Abs(milliseconds - best))
-                    best = FadeTimeChoices[i];
-            }
-            return best;
-        }
     }
 
     internal sealed class RuleCondition
@@ -363,8 +351,8 @@ namespace BattleSceneSwitchHost
             c.PollMs = Int(root, "poll_ms", c.PollMs, 200, 5000);
             c.NativePollMs = Int(root, "native_poll_ms", c.NativePollMs, 0, 5000);
             c.ReleaseHoldMs = Int(root, "release_hold_ms", c.ReleaseHoldMs, 0, 10000);
-            c.FadeOutMs = AppConfig.NormalizeFadeMs(Int(root, "fade_out_ms", c.FadeOutMs, 0, 5000));
-            c.FadeInMs = AppConfig.NormalizeFadeMs(Int(root, "fade_in_ms", c.FadeInMs, 0, 5000));
+            c.FadeOutMs = Int(root, "fade_out_ms", c.FadeOutMs, 0, 5000);
+            c.FadeInMs = Int(root, "fade_in_ms", c.FadeInMs, 0, 5000);
             return c;
         }
 
@@ -395,8 +383,8 @@ namespace BattleSceneSwitchHost
             root.Set("poll_ms", JVal.Num(c.PollMs));
             root.Set("native_poll_ms", JVal.Num(c.NativePollMs));
             root.Set("release_hold_ms", JVal.Num(c.ReleaseHoldMs));
-            root.Set("fade_out_ms", JVal.Num(AppConfig.NormalizeFadeMs(c.FadeOutMs)));
-            root.Set("fade_in_ms", JVal.Num(AppConfig.NormalizeFadeMs(c.FadeInMs)));
+            root.Set("fade_out_ms", JVal.Num(c.FadeOutMs));
+            root.Set("fade_in_ms", JVal.Num(c.FadeInMs));
             root.Set("reload_on_change", JVal.Bool(c.ReloadOnChange));
             root.Set("log_skills", JVal.Bool(c.LogSkills));
             root.Set("minimize_to_tray", JVal.Bool(c.MinimizeToTray));
@@ -426,8 +414,8 @@ namespace BattleSceneSwitchHost
             sb.Append("enabled=").Append(c.Enable ? 1 : 0).Append('\n');
             sb.Append("poll_ms=").Append(c.NativePollMs.ToString(CultureInfo.InvariantCulture)).Append('\n');
             sb.Append("release_hold_ms=").Append(c.ReleaseHoldMs.ToString(CultureInfo.InvariantCulture)).Append('\n');
-            sb.Append("fade_out_ms=").Append(AppConfig.NormalizeFadeMs(c.FadeOutMs).ToString(CultureInfo.InvariantCulture)).Append('\n');
-            sb.Append("fade_in_ms=").Append(AppConfig.NormalizeFadeMs(c.FadeInMs).ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("fade_out_ms=").Append(c.FadeOutMs.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("fade_in_ms=").Append(c.FadeInMs.ToString(CultureInfo.InvariantCulture)).Append('\n');
             sb.Append("log_skills=").Append(c.LogSkills ? 1 : 0).Append('\n');
             int active = 0;
             foreach (SwitchRule r in doc.Rules)

@@ -7,9 +7,10 @@
 #include <string.h>
 #include <wchar.h>
 #include "MinHook.h"
+#include "il2cpp_api_names.h"
 
 /*
- * BattleSceneSwitch 2.0.0 — author: DrGold金玉
+ * BattleSceneSwitch 2.1.0 — author: DrGold金玉
  *
  * Local, condition-driven battle background switching for Limbus Company.
  * It reads IL2CPP metadata at runtime and installs a small set of detours:
@@ -238,7 +239,9 @@ static DWORD g_fade_switch_at;
 static DWORD g_fade_resume_at;
 static int g_xfade_requested;     /* next pending switch should be alpha crossfade */
 static int g_xfade_mode;          /* 1 = new custom fades in, 2 = old custom fades out */
-static DWORD g_xfade_duration;
+static DWORD g_xfade_duration;       /* total scheduling window = max(out, in) */
+static DWORD g_xfade_out_duration;   /* outgoing layer alpha 1 -> 0 time */
+static DWORD g_xfade_in_duration;    /* incoming layer alpha 0 -> 1 time */
 static DWORD g_xfade_start;
 static DWORD g_xfade_end;
 static int g_xfade_active;
@@ -1278,14 +1281,7 @@ static int show_custom_background(const char *map_id) {
 /* ---- screen fade around map changes ------------------------------------- */
 
 static DWORD fade_effective_ms(DWORD milliseconds) {
-    static const DWORD choices[6] = { 0, 50, 150, 450, 1000, 2000 };
-    DWORD best = choices[0];
-    DWORD best_distance = milliseconds;
-    for (int i = 1; i < 6; i++) {
-        DWORD d = milliseconds > choices[i] ? milliseconds - choices[i] : choices[i] - milliseconds;
-        if (d < best_distance) { best = choices[i]; best_distance = d; }
-    }
-    return best;
+    return milliseconds > 5000 ? 5000 : milliseconds; /* arbitrary 0..5000 ms allowed */
 }
 
 static int set_renderer_bank_alpha(void **renderers, int count, float alpha) {
@@ -1347,15 +1343,23 @@ static int get_preset_renderers(void *preset, void **out, int capacity) {
    - mode 2 (old custom): the new map is visible under the custom sprites; the
      custom sprites go alpha 1->0. At the end the custom objects are destroyed.
    Official -> official delegates to the game's own ChangeMap transition. */
+static void advance_crossfade(DWORD now);
+
 static int fade_begin_out(int type, int rule_index, DWORD now) {
     int old_custom = g_active_rule >= 0 && is_custom_map_id(g_rules[g_active_rule].target_map);
     int new_custom = type == 1 && rule_index >= 0 && is_custom_map_id(g_rules[rule_index].target_map);
     DWORD d_out = fade_effective_ms(g_fade_out_ms);
     DWORD d_in = fade_effective_ms(g_fade_in_ms);
-    DWORD duration = d_out > d_in ? d_out : d_in;
-    if (duration == 0) return 0;
-
     int mode = new_custom ? 1 : (old_custom ? 2 : 3);
+    /* Fade-out controls the outgoing layer and fade-in controls the incoming
+       layer.  Start both timelines together, but do not derive one from the
+       other (previously they both used max).  official->custom has only an
+       incoming custom layer; custom->official has only an outgoing custom
+       layer; official->official and custom->custom animate both. */
+    DWORD out_duration = (mode == 1 && !old_custom) ? 0 : d_out;
+    DWORD in_duration = (mode == 2) ? 0 : d_in;
+    DWORD duration = out_duration > in_duration ? out_duration : in_duration;
+    if (duration == 0) return 0;
     /* After acquiring a custom background from an official target (not the
        initial base->custom case), restore the manager map/camera to the saved
        base once the custom layer is fully opaque.  The map reset happens
@@ -1386,8 +1390,11 @@ static int fade_begin_out(int type, int rule_index, DWORD now) {
     g_xfade_requested = 1;
     g_xfade_mode = mode;
     g_xfade_duration = duration;
-    log_line("crossfade：准备直接渐变（无黑幕） | type=%d rule=%d mode=%s duration_ms=%lu\n",
-             type, rule_index, mode == 1 ? "new-custom-fade-in" : (mode == 2 ? "old-custom-fade-out" : "official-official-alpha"), duration);
+    g_xfade_out_duration = out_duration;
+    g_xfade_in_duration = in_duration;
+    log_line("crossfade：准备直接渐变（无黑幕） | type=%d rule=%d mode=%s fade_out_ms=%lu fade_in_ms=%lu total_ms=%lu\n",
+             type, rule_index, mode == 1 ? "new-custom-fade-in" : (mode == 2 ? "old-custom-fade-out" : "official-official-alpha"),
+             out_duration, in_duration, duration);
     return 1;
 }
 
@@ -1402,11 +1409,17 @@ static void fade_begin_in(DWORD now) {
     if (!g_xfade_requested) return; /* regular official->official uses the game's own transition */
     int mode = g_xfade_mode;
     DWORD duration = g_xfade_duration;
+    DWORD out_duration = g_xfade_out_duration;
+    DWORD in_duration = g_xfade_in_duration;
     g_xfade_requested = 0;
     g_xfade_mode = 0;
     g_xfade_duration = 0;
+    g_xfade_out_duration = 0;
+    g_xfade_in_duration = 0;
     if (duration == 0) return;
-    g_xfade_duration = duration; /* was zeroed above; advance_crossfade needs it */
+    g_xfade_duration = duration; /* advance_crossfade needs the active timers */
+    g_xfade_out_duration = out_duration;
+    g_xfade_in_duration = in_duration;
     g_xfade_log_bucket = -1;
     if (mode == 3) {
         if (!g_xfade_manager) return;
@@ -1425,15 +1438,16 @@ static void fade_begin_in(DWORD now) {
         set_renderer_bank_alpha(g_xfade_map_new_renderers, g_xfade_map_new_count, 0.0f);
         float check = -1.0f; ColorF cc;
         if (g_xfade_map_new_count > 0 && get_sprite_color(g_xfade_map_new_renderers[0], &cc)) check = cc.a;
-        log_line("crossfade debug：start now=%lu duration=%lu new_colors=%d observed_new_alpha=%.3f\n",
-                 now, duration, g_xfade_map_new_count, check);
+        log_line("crossfade debug：start now=%lu total=%lu fade_out=%lu fade_in=%lu new_colors=%d observed_new_alpha=%.3f\n",
+                 now, duration, out_duration, in_duration, g_xfade_map_new_count, check);
         g_xfade_mode = 3;
         g_xfade_active = 1;
         g_xfade_start = now;
         g_xfade_end = now + duration;
         g_fade_resume_at = now + duration;
-        log_line("crossfade：官方↔官方 alpha 交叉淡化开始 | old_renderers=%d new_renderers=%d duration_ms=%lu\n",
-                 g_xfade_map_old_count, g_xfade_map_new_count, duration);
+        log_line("crossfade：官方↔官方 alpha 交叉淡化开始 | old_renderers=%d new_renderers=%d fade_out_ms=%lu fade_in_ms=%lu total_ms=%lu\n",
+                 g_xfade_map_old_count, g_xfade_map_new_count, out_duration, in_duration, duration);
+        advance_crossfade(now);
         return;
     }
     if (g_custom_object_count <= 0) return;
@@ -1446,7 +1460,9 @@ static void fade_begin_in(DWORD now) {
         g_xfade_start = now;
         g_xfade_end = now + duration;
         g_fade_resume_at = now + duration;
-        log_line("crossfade：新背景开始渐显（旧地图保留在下方） | duration_ms=%lu\n", duration);
+        log_line("crossfade：新背景开始渐显（旧地图保留在下方） | fade_out_ms=%lu fade_in_ms=%lu total_ms=%lu\n",
+                 out_duration, in_duration, duration);
+        advance_crossfade(now);
     } else {
         /* ChangeMap starts the game's own screen transition (which can briefly
            show the previous official map/its buildings). Finish it immediately
@@ -1460,49 +1476,66 @@ static void fade_begin_in(DWORD now) {
         g_xfade_start = now;
         g_xfade_end = now + duration;
         g_fade_resume_at = now + duration;
-        log_line("crossfade：旧自定义背景开始渐隐（新地图已在其下方） | duration_ms=%lu\n", duration);
+        log_line("crossfade：旧自定义背景开始渐隐（新地图已在其下方） | fade_out_ms=%lu fade_in_ms=%lu total_ms=%lu\n",
+                 out_duration, in_duration, duration);
+        advance_crossfade(now);
     }
+}
+
+static float xfade_progress(DWORD elapsed, DWORD duration) {
+    if (!duration) return 1.0f;
+    float p = (float)elapsed / (float)duration;
+    if (p < 0.0f) p = 0.0f;
+    if (p > 1.0f) p = 1.0f;
+    return p;
 }
 
 static void advance_crossfade(DWORD now) {
     if (!g_xfade_active) return;
-    DWORD duration = g_xfade_duration;
-    float progress = duration ? (float)(now - g_xfade_start) / (float)duration : 1.0f;
-    if (progress < 0.0f) progress = 0.0f;
-    if (progress > 1.0f) progress = 1.0f;
+    DWORD duration = g_xfade_duration; /* total window = max(out, in) */
+    DWORD elapsed = now - g_xfade_start;
+    float out_p = xfade_progress(elapsed, g_xfade_out_duration);
+    float in_p = xfade_progress(elapsed, g_xfade_in_duration);
+    float total_p = xfade_progress(elapsed, duration);
+    int bucket = (int)(total_p * 4.0f);
     if (g_xfade_mode == 3) {
-        set_renderer_bank_alpha(g_xfade_map_old_renderers, g_xfade_map_old_count, 1.0f - progress);
-        set_renderer_bank_alpha(g_xfade_map_new_renderers, g_xfade_map_new_count, progress);
-        int b3 = (int)(progress * 4.0f);
-        if (b3 > g_xfade_log_bucket) { g_xfade_log_bucket = b3; float c3 = -1.0f; ColorF cc3;
+        set_renderer_bank_alpha(g_xfade_map_old_renderers, g_xfade_map_old_count, 1.0f - out_p);
+        set_renderer_bank_alpha(g_xfade_map_new_renderers, g_xfade_map_new_count, in_p);
+        if (bucket > g_xfade_log_bucket) { g_xfade_log_bucket = bucket; float c3 = -1.0f; ColorF cc3;
             if (g_xfade_map_new_count > 0 && get_sprite_color(g_xfade_map_new_renderers[0], &cc3)) c3 = cc3.a;
-            log_line("crossfade progress：mode=3 elapsed=%lu progress=%.3f computed_alpha=%.3f new_renderer_color_alpha=%.3f\n",
-                     (unsigned long)(now - g_xfade_start), progress, progress, c3); }
-        if (progress >= 1.0f) {
+            log_line("crossfade progress：mode=3 elapsed=%lu out_progress=%.3f in_progress=%.3f old_alpha=%.3f new_alpha=%.3f new_renderer_color_alpha=%.3f\n",
+                     (unsigned long)elapsed, out_p, in_p, 1.0f - out_p, in_p, c3); }
+        if (elapsed >= duration) {
             set_renderer_bank_alpha(g_xfade_map_new_renderers, g_xfade_map_new_count, 1.0f);
             set_renderer_bank_alpha(g_xfade_map_old_renderers, g_xfade_map_old_count, 1.0f); /* do not leave cached old map alpha0 */
             if (g_xfade_map_old_go) { unsigned char active = 0; void *args[1] = { &active };
                 invoke_ref(g_miUGoSetActive, g_xfade_map_old_go, args, NULL, "old map SetActive(false) after crossfade"); }
             g_xfade_active = 0; g_xfade_mode = 0; g_xfade_duration = 0;
+            g_xfade_out_duration = 0; g_xfade_in_duration = 0;
             g_xfade_map_old_count = 0; g_xfade_map_new_count = 0;
             log_line("crossfade：官方↔官方 alpha 交叉淡化完成，旧 map 已隐藏\n");
         }
         return;
     }
-    if (g_xfade_mode == 1 && g_custom_object_count <= 0) { g_xfade_active = 0; g_xfade_mode = 0; g_xfade_duration = 0; return; }
-    float alpha = g_xfade_mode == 1 ? progress : 1.0f - progress;
+    if (g_xfade_mode == 1 && g_custom_object_count <= 0) {
+        g_xfade_active = 0; g_xfade_mode = 0; g_xfade_duration = 0;
+        g_xfade_out_duration = 0; g_xfade_in_duration = 0;
+        return;
+    }
+    float alpha = g_xfade_mode == 1 ? in_p : 1.0f - out_p;
     set_custom_alpha(alpha);
-    if (g_xfade_old_count > 0) set_renderer_bank_alpha(g_xfade_old_renderers, g_xfade_old_count, 1.0f - progress);
-    int bucket = (int)(progress * 4.0f);
+    if (g_xfade_old_count > 0) set_renderer_bank_alpha(g_xfade_old_renderers, g_xfade_old_count, 1.0f - out_p);
     if (bucket > g_xfade_log_bucket) { g_xfade_log_bucket = bucket; float c = -1.0f; ColorF cc;
         if (g_custom_object_count > 0 && get_sprite_color(g_custom_renderers[0], &cc)) c = cc.a;
-        log_line("crossfade progress：mode=%d elapsed=%lu progress=%.3f computed_alpha=%.3f custom_renderer_color_alpha=%.3f\n",
-                 g_xfade_mode, (unsigned long)(now - g_xfade_start), progress, alpha, c); }
-    if (progress >= 1.0f) {
+        log_line("crossfade progress：mode=%d elapsed=%lu out_progress=%.3f in_progress=%.3f computed_alpha=%.3f custom_renderer_color_alpha=%.3f\n",
+                 g_xfade_mode, (unsigned long)elapsed, out_p, in_p, alpha, c); }
+    if (elapsed >= duration) {
         int mode = g_xfade_mode;
         g_xfade_active = 0;
         g_xfade_mode = 0;
         g_xfade_duration = 0;
+        g_xfade_out_duration = 0;
+        g_xfade_in_duration = 0;
         if (mode == 1) {
             if (g_xfade_old_count > 0) {
                 destroy_custom_bank(g_xfade_old_objects, g_xfade_old_count);
@@ -1551,6 +1584,8 @@ static void cancel_fade_state(int restore_screen) {
     g_xfade_requested = 0;
     g_xfade_mode = 0;
     g_xfade_duration = 0;
+    g_xfade_out_duration = 0;
+    g_xfade_in_duration = 0;
     g_xfade_active = 0;
     g_xfade_end = 0;
     g_xfade_settle_to_base = 0;
@@ -2129,6 +2164,138 @@ static void *find_class_in_images(void **images, size_t count, const char *name)
     return NULL;
 }
 
+/*
+ * Dec 2026 game update obfuscates all 234 IL2CPP C API export names in
+ * GameAssembly.dll to random 11-character identifiers.  UnityPlayer's
+ * UnityMain -> ... -> LoadIl2CPP still contains the canonical names in
+ * order as RIP-relative LEA strings.  Recover that order at runtime so the
+ * plugin survives this update and future renames without hard-coded RVAs.
+ */
+static const char *g_il2cpp_obf_names[IL2CPP_API_NAME_COUNT];
+static int g_il2cpp_export_map_state; /* 0=not tried, 1=resolved, -1=failed */
+
+static int il2cpp_obf_char(unsigned char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+           (c >= 'a' && c <= 'z') || c == '_';
+}
+
+static size_t il2cpp_scan_body_len(const unsigned char *image, size_t image_size, size_t start) {
+    if (start >= image_size) return 0;
+    size_t cap = image_size - start;
+    if (cap > 0x10000) cap = 0x10000;
+    for (size_t i = 0; i + 2 < cap; i++)
+        if (image[start + i] == 0xCC && image[start + i + 1] == 0xCC && image[start + i + 2] == 0xCC)
+            return i;
+    return cap;
+}
+
+static size_t il2cpp_scan_lea_target(const unsigned char *image, size_t image_size, size_t ip) {
+    if (ip + 7 > image_size) return 0;
+    if (!((image[ip] == 0x48 || image[ip] == 0x4C) && image[ip + 1] == 0x8D &&
+          (image[ip + 2] & 0xC7) == 0x05)) return 0;
+    int32_t disp;
+    memcpy(&disp, image + ip + 3, sizeof(disp));
+    int64_t target = (int64_t)ip + 7 + (int64_t)disp;
+    if (target <= 0 || (size_t)target >= image_size) return 0;
+    return (size_t)target;
+}
+
+static int il2cpp_scan_call_targets(const unsigned char *image, size_t image_size, size_t start,
+                                    size_t *out, int cap) {
+    size_t n = il2cpp_scan_body_len(image, image_size, start);
+    int used = 0;
+    for (size_t i = 0; i + 5 <= n; i++) {
+        size_t ip = start + i;
+        if (image[ip] != 0xE8) continue;
+        int32_t disp;
+        memcpy(&disp, image + ip + 1, sizeof(disp));
+        int64_t target = (int64_t)ip + 5 + (int64_t)disp;
+        if (target <= 0 || (size_t)target >= image_size) continue;
+        if (used < cap) out[used++] = (size_t)target;
+    }
+    return used;
+}
+
+static int il2cpp_scan_body_has_ascii(const unsigned char *image, size_t image_size,
+                                      size_t start, const char *needle) {
+    size_t n = il2cpp_scan_body_len(image, image_size, start);
+    size_t nl = strlen(needle);
+    for (size_t i = 0; i + 7 <= n; i++) {
+        size_t t = il2cpp_scan_lea_target(image, image_size, start + i);
+        if (t && t + nl < image_size && !memcmp(image + t, needle, nl)) return 1;
+    }
+    return 0;
+}
+
+static void il2cpp_scan_collect_obf(const unsigned char *image, size_t image_size, size_t start,
+                                    const char **out, int cap, int *used) {
+    size_t n = il2cpp_scan_body_len(image, image_size, start);
+    for (size_t i = 0; i + 7 <= n; i++) {
+        size_t t = il2cpp_scan_lea_target(image, image_size, start + i);
+        if (!t || t + 12 > image_size) continue;
+        int ok = 1;
+        for (int j = 0; j < 11; j++) if (!il2cpp_obf_char(image[t + j])) { ok = 0; break; }
+        if (!ok || image[t + 11] != 0) continue;
+        int seen = 0;
+        for (int j = 0; j < *used; j++) if (!strcmp(out[j], (const char *)image + t)) { seen = 1; break; }
+        if (!seen && *used < cap) out[(*used)++] = (const char *)image + t;
+    }
+}
+
+static int resolve_obfuscated_il2cpp_exports(void) {
+    HMODULE unity = GetModuleHandleW(L"UnityPlayer.dll");
+    if (!unity) return 0;
+    const unsigned char *image = (const unsigned char *)unity;
+    if (image[0] != 'M' || image[1] != 'Z') return 0;
+    int32_t pe_off;
+    memcpy(&pe_off, image + 0x3C, sizeof(pe_off));
+    if (pe_off <= 0 || (size_t)pe_off + sizeof(IMAGE_NT_HEADERS64) > 0x1000) return 0;
+    if (*(const DWORD *)(image + pe_off) != IMAGE_NT_SIGNATURE) return 0;
+    const IMAGE_NT_HEADERS64 *nt = (const IMAGE_NT_HEADERS64 *)(image + pe_off);
+    size_t image_size = nt->OptionalHeader.SizeOfImage;
+    if (image_size < 0x1000) return 0;
+
+    const unsigned char *unity_main = (const unsigned char *)GetProcAddress(unity, "UnityMain");
+    if (!unity_main || unity_main < image || unity_main >= image + image_size) return 0;
+    size_t unity_main_rva = (size_t)(unity_main - image);
+
+    size_t cal1[64], cal2[1024], cal3[256];
+    int n1 = il2cpp_scan_call_targets(image, image_size, unity_main_rva, cal1, 64);
+    if (n1 < 1) return 0;
+    size_t body_rva = cal1[0];
+    int n2 = il2cpp_scan_call_targets(image, image_size, body_rva, cal2, 1024);
+    size_t impl_rva = 0;
+    for (int i = 0; i < n2; i++)
+        if (il2cpp_scan_body_has_ascii(image, image_size, cal2[i], "il2cpp_data")) { impl_rva = cal2[i]; break; }
+    if (!impl_rva) return 0;
+    int n3 = il2cpp_scan_call_targets(image, image_size, impl_rva, cal3, 256);
+    if (n3 < 2) return 0;
+    size_t load_rva = cal3[1];
+
+    int used = 0;
+    il2cpp_scan_collect_obf(image, image_size, load_rva, g_il2cpp_obf_names, IL2CPP_API_NAME_COUNT, &used);
+    int nc = il2cpp_scan_call_targets(image, image_size, load_rva, cal3, 256);
+    for (int i = 0; i < nc; i++)
+        il2cpp_scan_collect_obf(image, image_size, cal3[i], g_il2cpp_obf_names, IL2CPP_API_NAME_COUNT, &used);
+    if (used != IL2CPP_API_NAME_COUNT) {
+        log_line("IL2CPP API 映射失败：LoadIl2CPP 读到的混淆导出数为 %d，应为 %d\n", used, IL2CPP_API_NAME_COUNT);
+        return 0;
+    }
+    log_line("IL2CPP API 映射就绪：已从 UnityPlayer.LoadIl2CPP 解析 %d 个混淆导出\n", used);
+    return 1;
+}
+
+static void *il2cpp_api_ptr(const char *canonical) {
+    if (g_il2cpp_export_map_state == 1) {
+        for (int i = 0; i < IL2CPP_API_NAME_COUNT; i++) {
+            if (!strcmp(g_il2cpp_api_names[i], canonical)) {
+                return (void *)GetProcAddress(g_game, g_il2cpp_obf_names[i]);
+            }
+        }
+    }
+    return (void *)GetProcAddress(g_game, canonical); /* old, unobfuscated builds */
+}
+
 static DWORD WINAPI worker(void *unused) {
     (void)unused;
     wchar_t module_path[2048];
@@ -2154,42 +2321,47 @@ static DWORD WINAPI worker(void *unused) {
     swprintf(log_path, 2048, L"%ls\\native.log", log_dir);
     g_log = CreateFileW(log_path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (g_log == INVALID_HANDLE_VALUE) return 2;
-    log_line("BattleSceneSwitch 原生插件 2.0.0 已载入 | pid=%lu module=%ls\n", GetCurrentProcessId(), module_path);
+    log_line("BattleSceneSwitch 原生插件 2.1.0 已载入 | pid=%lu module=%ls\n", GetCurrentProcessId(), module_path);
     log_line("说明：以下每条为一次状态变化；关键事件会写明“发生了什么 → 涉及规则 → 结果”。指针地址每次启动变化，仅用于排错。\n");
     log_line("运行时规则文件：%ls\n", g_runtime_path);
 
     for (int i = 0; i < 2400; i++) { /* 最长约 10 分钟，适配先开面板再启动游戏 */
         g_game = GetModuleHandleW(L"GameAssembly.dll");
-        p_domain_get = g_game ? (fn_domain_get)GetProcAddress(g_game, "il2cpp_domain_get") : NULL;
+        if (g_game && !g_il2cpp_export_map_state) {
+            g_il2cpp_export_map_state = resolve_obfuscated_il2cpp_exports() ? 1 : -1;
+            if (g_il2cpp_export_map_state < 0)
+                log_line("IL2CPP API 导出名映射失败（可能导出名已混淆或被更新修改），尝试按旧名称解析。\n");
+        }
+        p_domain_get = g_game ? (fn_domain_get)il2cpp_api_ptr("il2cpp_domain_get") : NULL;
         if (p_domain_get && p_domain_get()) break;
         if (i == 120) log_line("IL2CPP 域尚未就绪，继续等待游戏完成初始化...\n");
         Sleep(250);
     }
     if (!g_game || !p_domain_get || !p_domain_get()) { log_line("IL2CPP 域尚未就绪，初始化中止（等待约 10 分钟后游戏仍未完成加载）。\n"); return 3; }
 
-    p_get_assemblies = (fn_get_assemblies)GetProcAddress(g_game, "il2cpp_domain_get_assemblies");
-    p_thread_attach = (fn_thread_attach)GetProcAddress(g_game, "il2cpp_thread_attach");
-    p_assembly_image = (fn_assembly_image)GetProcAddress(g_game, "il2cpp_assembly_get_image");
-    p_class_from_name = (fn_class_from_name)GetProcAddress(g_game, "il2cpp_class_from_name");
-    p_class_parent = (fn_class_parent)GetProcAddress(g_game, "il2cpp_class_get_parent");
-    p_class_field = (fn_class_field)GetProcAddress(g_game, "il2cpp_class_get_field_from_name");
-    p_field_offset = (fn_field_offset)GetProcAddress(g_game, "il2cpp_field_get_offset");
-    p_field_static_get = (fn_field_static_get)GetProcAddress(g_game, "il2cpp_field_static_get_value");
-    p_get_methods = (fn_get_methods)GetProcAddress(g_game, "il2cpp_class_get_methods");
-    p_method_name = (fn_method_name)GetProcAddress(g_game, "il2cpp_method_get_name");
-    p_method_argc = (fn_method_argc)GetProcAddress(g_game, "il2cpp_method_get_param_count");
-    p_method_flags = (fn_method_flags)GetProcAddress(g_game, "il2cpp_method_get_flags");
-    p_method_get_param = (fn_method_param)GetProcAddress(g_game, "il2cpp_method_get_param");
-    p_type_get_name = (fn_type_name)GetProcAddress(g_game, "il2cpp_type_get_name");
-    p_runtime_invoke = (fn_runtime_invoke)GetProcAddress(g_game, "il2cpp_runtime_invoke");
-    p_string_new = (fn_string_new)GetProcAddress(g_game, "il2cpp_string_new");
-    p_object_unbox = (fn_object_unbox)GetProcAddress(g_game, "il2cpp_object_unbox");
-    p_object_get_class = (fn_object_get_class)GetProcAddress(g_game, "il2cpp_object_get_class");
-    p_assignable = (fn_assignable)GetProcAddress(g_game, "il2cpp_class_is_assignable_from");
-    p_object_get_virtual_method = (fn_object_get_virtual_method)GetProcAddress(g_game, "il2cpp_object_get_virtual_method");
-    p_class_get_type = (fn_class_get_type)GetProcAddress(g_game, "il2cpp_class_get_type");
-    p_type_get_object = (fn_type_get_object)GetProcAddress(g_game, "il2cpp_type_get_object");
-    p_object_new = (fn_object_new)GetProcAddress(g_game, "il2cpp_object_new");
+    p_get_assemblies = (fn_get_assemblies)il2cpp_api_ptr("il2cpp_domain_get_assemblies");
+    p_thread_attach = (fn_thread_attach)il2cpp_api_ptr("il2cpp_thread_attach");
+    p_assembly_image = (fn_assembly_image)il2cpp_api_ptr("il2cpp_assembly_get_image");
+    p_class_from_name = (fn_class_from_name)il2cpp_api_ptr("il2cpp_class_from_name");
+    p_class_parent = (fn_class_parent)il2cpp_api_ptr("il2cpp_class_get_parent");
+    p_class_field = (fn_class_field)il2cpp_api_ptr("il2cpp_class_get_field_from_name");
+    p_field_offset = (fn_field_offset)il2cpp_api_ptr("il2cpp_field_get_offset");
+    p_field_static_get = (fn_field_static_get)il2cpp_api_ptr("il2cpp_field_static_get_value");
+    p_get_methods = (fn_get_methods)il2cpp_api_ptr("il2cpp_class_get_methods");
+    p_method_name = (fn_method_name)il2cpp_api_ptr("il2cpp_method_get_name");
+    p_method_argc = (fn_method_argc)il2cpp_api_ptr("il2cpp_method_get_param_count");
+    p_method_flags = (fn_method_flags)il2cpp_api_ptr("il2cpp_method_get_flags");
+    p_method_get_param = (fn_method_param)il2cpp_api_ptr("il2cpp_method_get_param");
+    p_type_get_name = (fn_type_name)il2cpp_api_ptr("il2cpp_type_get_name");
+    p_runtime_invoke = (fn_runtime_invoke)il2cpp_api_ptr("il2cpp_runtime_invoke");
+    p_string_new = (fn_string_new)il2cpp_api_ptr("il2cpp_string_new");
+    p_object_unbox = (fn_object_unbox)il2cpp_api_ptr("il2cpp_object_unbox");
+    p_object_get_class = (fn_object_get_class)il2cpp_api_ptr("il2cpp_object_get_class");
+    p_assignable = (fn_assignable)il2cpp_api_ptr("il2cpp_class_is_assignable_from");
+    p_object_get_virtual_method = (fn_object_get_virtual_method)il2cpp_api_ptr("il2cpp_object_get_virtual_method");
+    p_class_get_type = (fn_class_get_type)il2cpp_api_ptr("il2cpp_class_get_type");
+    p_type_get_object = (fn_type_get_object)il2cpp_api_ptr("il2cpp_type_get_object");
+    p_object_new = (fn_object_new)il2cpp_api_ptr("il2cpp_object_new");
     if (!p_get_assemblies || !p_thread_attach || !p_assembly_image || !p_class_from_name ||
         !p_class_parent || !p_class_field || !p_field_offset || !p_field_static_get ||
         !p_get_methods || !p_method_name || !p_method_argc || !p_method_flags ||

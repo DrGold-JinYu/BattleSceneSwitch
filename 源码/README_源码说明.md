@@ -1,4 +1,4 @@
-# BattleSceneSwitch 2.0.0 源码说明
+# BattleSceneSwitch 2.1.0 源码说明
 
 **作者：DrGold金玉** · MIT License（见 [LICENSE](../LICENSE)）
 
@@ -9,6 +9,7 @@
   build.ps1                  构建原生 DLL 与 WinForms 控制面板
   src/
     battlesceneswitch.c      原生插件：IL2CPP 接口、规则评估、背景/淡化
+    il2cpp_api_names.h       234 个标准 IL2CPP C API 名称（LoadIl2CPP 顺序）
     Program.cs               WinForms 入口 / 单实例
     MainForm.cs              四个页面的控制面板
     AppData.cs               设置 / 规则模型 / 校验 / runtime TSV
@@ -23,8 +24,14 @@
 
 ### 初始化顺序
 
-1. DllMain(attached) 只启动 worker 线程；worker 等待 IL2CPP domain/线程就绪，从 `GameAssembly.dll` 取
-   `il2cpp_*` 导出。
+1. DllMain(attached) 只启动 worker 线程；worker 等待 IL2CPP domain/线程就绪。
+   - **2026-12-24 游戏更新适配**：GameAssembly.dll 的 234 个 IL2CPP C API 导出名被随机化成 11 字符；旧的
+     按名 `GetProcAddress("il2cpp_domain_get")` 会返回空，日志停在“IL2CPP 域尚未就绪”。现在 worker 调用
+     `resolve_obfuscated_il2cpp_exports()`：读内存中的 `UnityPlayer.dll` 映像，扫描 `UnityMain` 的第一个 CALL
+     目标，在其中按 LEA 字符串找到含 `il2cpp_data` 的调用目标，再取 `LoadIl2CPP`（其 callees[1]）；按指令顺序
+     收集 LoadIl2CPP 及 callee 中的 11 字符 LEA 字符串（去重）必须恰好 234 个。它与
+     `il2cpp_api_names.h` 的标准名数组按下标对应，`il2cpp_api_ptr(name)` 再用混淆名 `GetProcAddress`；
+     旧版仍可按原名回退。没有硬编码 RVA。`g_il2cpp_obf_names` 只在启动时解析一次。
 2. 解析类：`StageController`、`BattleMapManager`、`BattleMapPreset`、`BattleObjectManager`、`BattleUnitModel`、
    `UnitModel`、`BattleUnitModel_Ally`、`BuffDetail`、`BUFF_UNIQUE_KEYWORD`、`BattleSkillViewer`、`BattleActionModel`，
    以及 UnityEngine：`GameObject`、`Transform`、`SpriteRenderer`、`Sprite`、`Texture2D`、`Object`、`Component`、`Renderer`。
@@ -67,28 +74,28 @@
 - `g_IsMapTransitioning` 为 true 时主评估跳过，等待游戏自己的换图完成。
 - 新战斗 / 舞台失效清 active/base 与匹配数组；跨 stageModel 重置所有状态。
 
-### 背景切换与 alpha 交叉淡化（2.0.0 当前实现）
+### 背景切换与 alpha 交叉淡化（2.1.0 当前实现）
 
-关键变量：`g_xfade_requested/mode/duration/active/start`；`g_fade_resume_at` 在动画期间阻止评估；
-`g_xfade_old_*` 保存 custom→custom 的旧层。`fade_begin_out(type,rule,now)` 现在只设置 `g_fade_pending`
+关键变量：`g_xfade_requested/mode/duration/out_duration/in_duration/active/start`；`g_fade_resume_at` 在动画期间阻止评估；
+`g_xfade_old_*` 保存 custom→custom 的旧层。`fade_begin_out(type,rule,now)` 只设置 `g_fade_pending`
 （`g_fade_switch_at=now` 立即待执行）并标记是否交叉淡化，不再经过黑幕 GlobalFadeEffect（相关旧代码已删除）。
 
 - **mode 1 官方→自定义**：show_custom_background 后新层 SpriteRenderer alpha 置0，旧官方地图保持；每帧
-  `advance_crossfade()` 设 alpha=progress；完成后 alpha1，才 `hide_original_map_visual(manager)`。
-- **mode 2 自定义→官方**：`acquire_rule` 先 `restore_original_map_visual()`（当前旧官方目标）并 ChangeMap；`fade_begin_in` 在 ChangeMap 后立即调用 FinishMapTransition()（避免游戏自带转场和建筑/背景不同步），再旧 custom alpha 1→0；完成后 hide_custom_background() 销毁旧自定义层。
+  `advance_crossfade()` 按 `in_p = elapsed/fade_in_ms` 设新层 alpha；完成后 alpha1，才 `hide_original_map_visual(manager)`。这一方向只有新层渐显，out_duration=0（不使用淡出时长）。
+- **mode 2 自定义→官方**：`acquire_rule` 先 `restore_original_map_visual()`（当前旧官方目标）并 ChangeMap；`fade_begin_in` 在 ChangeMap 后立即调用 FinishMapTransition()（避免游戏自带转场和建筑/背景不同步），再按 `out_p = elapsed/fade_out_ms` 将旧 custom alpha 1→0；完成后 hide_custom_background() 销毁旧自定义层。这一方向只有旧层渐隐，in_duration=0。
 - **mode 3 官方→官方**：切换前 GetCurrentMapPreset→GetSpriteRenderers 保存旧 renderer；ChangeMap 后立即
-  FinishMapTransition() 结束游戏自带转场，再抓新 renderer；旧 alpha 1→0、新 0→1。完成时 new=1，old=1 并
+  FinishMapTransition() 结束游戏自带转场，再抓新 renderer；旧 alpha `1-out_p`、新 alpha `in_p`，各自计时。完成时 new=1，old=1 并
   SetActive(false)。新旧相同/拿不到 renderer 则跳过。注意 mode3 依赖 GetSpriteRenderers；该 API 对某些
   Cp9 地图返回空时不会 alpha（退回游戏原生），官方→自定义/自定义→官方仍是全 alpha。
 - **自定义→自定义**：show_custom_background 在 g_xfade_requested 时先把旧层移入 g_xfade_old_objects/renderers，
-  再创建新层；新 0→1、旧 1→0，完成销毁旧层。
+  再创建新层；旧层 alpha `1-out_p`、新层 alpha `in_p`（同一过渡各自计时），全部完成后销毁旧层。
 - **base settle / 镜头复位**：`fade_begin_out` 在 `mode==1 && !old_custom` 设 g_xfade_settle_to_base。mode1 完成时，在 custom alpha=1 的同一帧 `change_map_to(base_map,base_size,preserve_camera=0)` + Finish，再 hide_original_map_visual，静默恢复 BattleMapManager 的地图尺寸与镜头范围；release_active 回 base 同样 preserve_camera=0。
-- **时长**：`fade_effective_ms` 归整 0/50/150/450/1000/2000；`duration = max(fade_out_ms 有效值, fade_in_ms 有效值)`；
-  都0则直接切。`fade_begin_in` 必须先 `now=GetTickCount()`（不能在耗时操作前采样旧 now）再设
-  `g_xfade_start` 与 `g_fade_resume_at`，并写回 `g_xfade_duration`（2.0.0 曾漏写回导致 progress=1 无淡化）。
+- **时长（2.1.0 淡出/淡入独立）**：`fade_effective_ms` 仅把 >5000 的值夹到 5000。`g_xfade_out_duration`=fade_out_ms、`g_xfade_in_duration`=fade_in_ms，同一过渡从 `g_xfade_start` 同时开始，各自按 `elapsed / duration` 计算 out_p/in_p；`g_xfade_duration=max(out,in)` 只是整体调度/`g_fade_resume_at` 窗口。官方→自定义仅 in；自定义→官方仅 out；官方↔官方与自定义↔自定义两侧都用。两边都为 0 时 `fade_begin_out` 返回0、直接切换。`advance_crossfade` 在两边都完成后收尾；`fade_begin_in` 启动时调一次 `advance_crossfade(now)` 把零时长一侧立即置位。取消/完成清三项 duration。
+  `fade_begin_in` 必须先 `now=GetTickCount()`（不能在耗时操作前采样旧 now）再设 `g_xfade_start` 与
+  `g_fade_resume_at`，并保留 `g_xfade_mode/duration/out_duration/in_duration`（2.0.0 曾漏写回导致 progress=1 无淡化）。
 - **alpha 读回**：`SpriteRenderer.set_color` 设 `Color(1,1,1,alpha)`，`get_color`/`p_object_unbox` 回读；
-  `crossfade progress` 日志每 25% 记录 elapsed/progress/computed_alpha/readback alpha；
-  该日志亦用于看是否计时/设置生效。
+  `crossfade progress` 日志每 25% 记录 elapsed、out_progress、in_progress、computed_alpha / old_alpha / new_alpha，
+  以及回读的 `custom_renderer_color_alpha` / `new_renderer_color_alpha`；用于确认两条时间线各自生效。
 
 ### 隐藏当前官方地图
 
@@ -146,7 +153,7 @@
 - 规则页：校验/格式化/保存并应用/重载；模板只含中文占位，不预填实测值；
   缺失/无效 rules.json会备份 `.invalid.bak` 并生成默认占位规则、runtime 写0条。
 - 设置页：enable/autoinject/ reload_on_change/log_skills/minimize_to_tray/poll_ms/native_poll_ms/release_hold_ms/
-  fade_out_ms/fade_in_ms；保存即重写 runtime；fade 归整到六档。
+  fade_out_ms/fade_in_ms；保存即重写 runtime；2.1.0 起不再归整六档，NumericUpDown 上下限为 0–5000，步进 10ms。
 - 自定义背景导入按钮：确认授权风险→选择文件夹→Inspect→Import 并显示名字复制到剪贴板。
 - 托盘、单实例、退出：仅一个互斥体实例；关闭X依 minimize_to_tray 隐藏或走卸载；
   退出失败弹窗不关闭窗口，clears text etc.
@@ -165,7 +172,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\源码\build.ps1
 build.ps1 使用 `工具\.venv\Scripts\python.exe -m ziglang cc` 编译原生（-O2 -s，含 MinHook）并用
 `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe` (/codepage:65001 /platform:x64 /target:winexe /optimize+ /warn:4)
 编 C# 到项目根。TestHarness 覆盖：rules schema/默认占位、条件枚举/非法字段校验、custom map 导入路径/布局/raw、
-config 范围与 fade 档位、runtime TSV 契约。最新：`ALL TESTS PASSED`。
+config 范围与自定义 fade 值保留（250/1999）、runtime TSV 契约。最新：`ALL TESTS PASSED`。
 
 ## 许可证
 

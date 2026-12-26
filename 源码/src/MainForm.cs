@@ -107,7 +107,7 @@ namespace BattleSceneSwitchHost
             }
             catch { }
 
-            Text = "BattleSceneSwitch 2.0.0 — 战斗背景切换控制台";
+            Text = "BattleSceneSwitch 2.1.0 — 战斗背景切换控制台";
             Width = 1240;
             Height = 840;
             MinimumSize = new Size(1020, 690);
@@ -166,7 +166,7 @@ namespace BattleSceneSwitchHost
         {
             _trayIcon = new NotifyIcon();
             _trayIcon.Icon = SystemIcons.Application;
-            _trayIcon.Text = "BattleSceneSwitch 2.0.0 · 后台运行";
+            _trayIcon.Text = "BattleSceneSwitch 2.1.0 · 后台运行";
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Items.Add("打开控制面板", null, delegate { RestoreFromTray(); });
             menu.Items.Add(new ToolStripSeparator());
@@ -330,7 +330,7 @@ namespace BattleSceneSwitchHost
             };
             Label version = new Label
             {
-                Text = "v2.0.0   /   LOCAL ONLY   /   2026-12-20", AutoSize = true, ForeColor = Palette.Muted,
+                Text = "v2.1.0   /   LOCAL ONLY   /   2026-12-26", AutoSize = true, ForeColor = Palette.Muted,
                 Font = new Font("Consolas", 9F)
             };
             Panel goldLine = new Panel { Dock = DockStyle.Bottom, Height = 2, BackColor = Palette.GoldDim };
@@ -573,7 +573,7 @@ namespace BattleSceneSwitchHost
         private Panel BuildRulesPage()
         {
             TableLayoutPanel root = NewPageRoot("规则工坊",
-                "JSON 规则 · priority 大者优先 · 条件失效满 release_hold_ms 后恢复 · personality_id=0 表示任意友方 · keyword 用枚举名");
+                "条件规则 · priority 大者优先 · 条件失效满 release_hold_ms 后交接下一规则或恢复原地图 · personality_id=0 表示任意友方 · keyword 用枚举名");
             TableLayoutPanel content = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0), BackColor = Palette.Background
@@ -801,21 +801,21 @@ namespace BattleSceneSwitchHost
             };
             fadePanel.Controls.Add(new Label
             {
-                Text = "背景切换淡化：淡出", AutoSize = true, ForeColor = Palette.Text,
+                Text = "背景切换：旧背景淡出", AutoSize = true, ForeColor = Palette.Text,
                 Font = new Font(Font.FontFamily, 9F), Margin = new Padding(0, 6, 4, 0), BackColor = Palette.Surface
             });
             _numFadeOut = MakeNumber(); _numFadeOut.Width = 58; _numFadeOut.Margin = new Padding(0, 4, 4, 0);
             fadePanel.Controls.Add(_numFadeOut);
             fadePanel.Controls.Add(new Label
             {
-                Text = "ms  淡入", AutoSize = true, ForeColor = Palette.Text,
+                Text = "ms  新背景淡入", AutoSize = true, ForeColor = Palette.Text,
                 Font = new Font(Font.FontFamily, 9F), Margin = new Padding(0, 6, 4, 0), BackColor = Palette.Surface
             });
             _numFadeIn = MakeNumber(); _numFadeIn.Width = 58; _numFadeIn.Margin = new Padding(0, 4, 4, 0);
             fadePanel.Controls.Add(_numFadeIn);
             fadePanel.Controls.Add(new Label
             {
-                Text = "ms（档位 0/50/150/450/1000/2000）", AutoSize = true, ForeColor = Palette.Muted,
+                Text = "ms（0–5000，0=无淡化）", AutoSize = true, ForeColor = Palette.Muted,
                 Font = new Font(Font.FontFamily, 8.4F), Margin = new Padding(0, 6, 0, 0), BackColor = Palette.Surface
             });
             autoLayout.Controls.Add(fadePanel, 1, 3);
@@ -843,7 +843,7 @@ namespace BattleSceneSwitchHost
             _numHold = MakeNumber();
             AddSettingRow(timingLayout, 1, "加载器轮询游戏进程间隔", _numPoll, "ms  (200–5000)", "发现游戏后自动注入的检查节奏");
             AddSettingRow(timingLayout, 2, "原生插件条件轮询间隔", _numNativePoll, "ms  (0–5000)", "0 = 每个游戏帧检测，不再等待轮询间隔；越小触发越快，CPU 占用略增");
-            AddSettingRow(timingLayout, 3, "条件失效后恢复原背景的等待", _numHold, "ms  (0–10000)", "防抖：条件持续不满足这么久才释放");
+            AddSettingRow(timingLayout, 3, "条件失效后的等待（释放或交接）", _numHold, "ms  (0–10000)", "防抖：条件持续不满足这么久才交接下一规则或恢复原背景");
             timingCard.Controls.Add(timingLayout);
             content.Controls.Add(timingCard, 0, 1);
 
@@ -863,12 +863,12 @@ namespace BattleSceneSwitchHost
             content.Controls.Add(saveRow, 0, 2);
 
             CardPanel noteCard = MakeCard(new Padding(0, 0, 0, 0), new Padding(16, 12, 16, 12));
-            noteCard.Dock = DockStyle.Top; noteCard.Height = 180;
+            noteCard.Dock = DockStyle.Top; noteCard.Height = 205;
             noteCard.Controls.Add(new TextBox
             {
-                Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Palette.Surface, ForeColor = Palette.Muted,
+                Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.Vertical, BackColor = Palette.Surface, ForeColor = Palette.Muted,
                 Font = new Font(Font.FontFamily, 8.8F), Dock = DockStyle.Fill, TabStop = false,
-                Text = "行为说明\r\n• 条件成立后锁定目标地图；条件失效并持续 release_hold_ms 后释放，恢复锁定前的地图。\r\n• 更高优先级的规则可以在当前规则生效时覆盖；两个规则同时成立时取 priority 较大者。\r\n• 持续保持型候选（always、Buff/回合类条件、skill_use 的 battle 模式）成为最佳候选时会先暂缓 0.25 秒再切；skill_only / coin_only 不受影响。\r\n• 关闭“总开关”不会卸载已注入 DLL，但会写入 enabled=0 并让插件释放当前覆盖；退出游戏或“退出并卸载 DLL”时卸载。\r\n• 关闭窗口（X）默认最小化到系统托盘并在后台继续运行；双击托盘图标恢复窗口。\r\n• 右键托盘图标→“退出并卸载 DLL”，或“兼容与许可”页的“退出并卸载 DLL”，会先恢复当前背景、解除钩子并卸载 DLL。\r\n• 取消勾选“关闭窗口时最小化到系统托盘”，关闭窗口即执行退出并卸载。\r\n• 没有修改游戏文件、存档、伤害、掉落、网络数据；客户端修改风险请见 README 的“合规与风险”。"
+                Text = "行为说明\r\n• 条件成立时锁定目标背景；失效满 release_hold_ms 后，有仍成立的规则就按优先级直接交接，全部失效才恢复锁定前的地图。\r\n• 多条规则同时成立时取 priority 较大者；更高优先级规则可覆盖当前规则。\r\n• 持续保持型候选（always、Buff/回合类条件、skill_use 的 battle 模式）成为最佳候选时先暂缓 0.25 秒；等待期间 skill_only / coin_only 等临时条件仍可立即切换。\r\n• 淡出=旧层渐隐，淡入=新层渐显；两者各可填 0–5000 毫秒并同时独立计时（较长者结束后收尾，0=该方向无淡化）。官方→自定义只用淡入，自定义→官方只用淡出；官方↔官方、自定义↔自定义两侧都用。\r\n• 总开关关闭会写入 enabled=0 并释放当前覆盖，但不会卸载已注入 DLL；退出游戏或“退出并卸载 DLL”时卸载。\r\n• 关闭窗口（X）默认最小化到系统托盘并在后台继续运行；双击托盘图标恢复窗口。\r\n• 右键托盘图标→“退出并卸载 DLL”，或“兼容与许可”页的“退出并卸载 DLL”，会先恢复当前背景、解除钩子并卸载 DLL。\r\n• 取消勾选“关闭窗口时最小化到系统托盘”，关闭窗口即执行退出并卸载。\r\n• 不修改游戏文件、存档、伤害、掉落或网络数据；客户端修改风险请见 README 的“合规与风险”。"
             });
             content.Controls.Add(noteCard, 0, 3);
             root.Controls.Add(content, 0, 1);
@@ -924,9 +924,12 @@ namespace BattleSceneSwitchHost
             {
                 Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.Vertical, TabStop = false,
                 BackColor = Palette.Surface, ForeColor = Color.FromArgb(198, 205, 218), Font = new Font(Font.FontFamily, 9.2F), Dock = DockStyle.Fill,
-                Text = "BattleSceneSwitch 2.0.0   |   作者：DrGold金玉   |   2026-12-20   |   非官方本地插件\r\n\r\n" +
-                       "适配环境：Limbus Company / Unity 6000.3.12f1\r\n" +
-                       "GameAssembly.dll 2026-12-17 · SHA-256 0338C182…B43AC236 · metadata v39\r\n\r\n" +
+                Text = "BattleSceneSwitch 2.1.0   |   作者：DrGold金玉   |   2026-12-26   |   非官方本地插件\r\n\r\n" +
+                       "适配环境：Limbus Company / Unity 6000.3.12f1 / IL2CPP metadata v39\r\n" +
+                       "验证构建：GameAssembly.dll 2026-12-24 · SHA-256 B3CEB74B…5EA59A1\r\n\r\n" +
+                       "2.1.0 更新\r\n" +
+                       "• 适配 2026-12-24 游戏更新：启动时从 UnityPlayer.LoadIl2CPP 恢复 234 个混淆的 IL2CPP API 导出映射。\r\n" +
+                       "• 淡出/淡入分别控制旧层渐隐 / 新层渐显；各可填 0–5000 整数毫秒并独立计时（不再限于六档，0=该方向无淡化）。\r\n\r\n" +
                        "安全边界\r\n" +
                        "• 本插件在本地进程中读取 IL2CPP 元数据，并调用游戏自己的 BattleMapManager、StageController、BattleSkillViewer 接口。\r\n" +
                        "• 不修改游戏文件、资源包、存档、数值、掉落或网络数据；不隐藏模块，不绕过或修改反作弊。\r\n" +
@@ -943,6 +946,7 @@ namespace BattleSceneSwitchHost
                        "• BattleSceneSwitch 作者 DrGold金玉，原创代码以 MIT License 发布（见 LICENSE）。\r\n" +
                        "• MinHook / Hacker Disassembler Engine：BSD-2-Clause，Copyright (C) 2009-2017 Tsuda Kageyu 等（见 THIRD_PARTY_LICENSES.txt）。\r\n" +
                        "• 条件模型与部分示例 Buff 词条参考 BattleBGMExtend（枫海千叶，GPL-3.0-only）；未复制其源码。\r\n" +
+                       "• IL2CPP 导出名映射参考 myosotis（yuvlian，MIT）；许可文本见 THIRD_PARTY_LICENSES.txt。\r\n" +
                        "• Limbus Company / Project Moon 资产与商标归其权利人所有；本包不包含游戏资源。\r\n\r\n" +
                        "当前目录\r\n" + _root
             });
@@ -1190,10 +1194,10 @@ namespace BattleSceneSwitchHost
             SetNumber(_numPoll, _config.PollMs, 200, 5000);
             SetNumber(_numNativePoll, _config.NativePollMs, 0, 5000);
             SetNumber(_numHold, _config.ReleaseHoldMs, 0, 10000);
-            SetNumber(_numFadeOut, AppConfig.NormalizeFadeMs(_config.FadeOutMs), 0, 2000);
-            SetNumber(_numFadeIn, AppConfig.NormalizeFadeMs(_config.FadeInMs), 0, 2000);
+            SetNumber(_numFadeOut, _config.FadeOutMs, 0, 5000);
+            SetNumber(_numFadeIn, _config.FadeInMs, 0, 5000);
             _numPoll.Increment = 100; _numNativePoll.Increment = 10; _numHold.Increment = 100;
-            _numFadeOut.Increment = 50; _numFadeIn.Increment = 50;
+            _numFadeOut.Increment = 10; _numFadeIn.Increment = 10;
         }
 
         private static void SetNumber(NumericUpDown number, int value, int min, int max)
@@ -1210,7 +1214,7 @@ namespace BattleSceneSwitchHost
             {
                 Enable = _chkEnable.Checked, AutoInject = _chkAutoInject.Checked, ReloadOnChange = _chkReloadOnChange.Checked,
                 LogSkills = _chkLogSkills.Checked, PollMs = (int)_numPoll.Value, NativePollMs = (int)_numNativePoll.Value,
-                ReleaseHoldMs = (int)_numHold.Value, FadeOutMs = AppConfig.NormalizeFadeMs((int)_numFadeOut.Value), FadeInMs = AppConfig.NormalizeFadeMs((int)_numFadeIn.Value),
+                ReleaseHoldMs = (int)_numHold.Value, FadeOutMs = (int)_numFadeOut.Value, FadeInMs = (int)_numFadeIn.Value,
                 MinimizeToTray = _chkMinimizeToTray.Checked
             };
             try

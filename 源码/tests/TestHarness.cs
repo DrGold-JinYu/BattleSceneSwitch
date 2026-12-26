@@ -165,9 +165,7 @@ internal static class TestHarness
                 File.WriteAllText(zeroCfg, "{\"native_poll_ms\":0,\"fade_out_ms\":250,\"fade_in_ms\":1999}", new UTF8Encoding(false));
                 AppConfig zc = SettingsStore.LoadOrCreate(zeroCfg);
                 Check(zc.NativePollMs == 0, "native_poll_ms accepts zero (evaluate every game frame)");
-                Check(zc.FadeOutMs == 150 && zc.FadeInMs == 2000, "fade durations normalize to FADE_TIME choices");
-                Check(AppConfig.NormalizeFadeMs(0) == 0 && AppConfig.NormalizeFadeMs(50) == 50 && AppConfig.NormalizeFadeMs(450) == 450,
-                    "FADE_TIME choices preserve allowed values");
+                Check(zc.FadeOutMs == 250 && zc.FadeInMs == 1999, "fade durations preserve arbitrary millisecond values");
             }
             finally { try { File.Delete(zeroCfg); } catch { } }
 

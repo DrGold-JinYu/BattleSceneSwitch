@@ -1,14 +1,16 @@
-# BattleSceneSwitch 2.0.0 使用说明
+# BattleSceneSwitch 2.1.0 使用说明
 
 > 边狱公司（Limbus Company）本地背景切换插件：满足条件时切换战斗背景，条件失效后直接切到下一个仍成立的背景，全部失效时恢复原战斗背景。
 >
-> 作者：DrGold金玉　版本：2.0.0　适配：Unity 6000.3.12f1 / IL2CPP metadata v39
+> 作者：DrGold金玉　版本：2.1.0　适配：Unity 6000.3.12f1 / IL2CPP metadata v39 / GameAssembly 2026-12-24
+>
+> 当前版本为 2.1.0
 
 ## 目录
 
-- [安全边界](#安全边界) · [功能概览](#200-功能概览) · [文件清单](#文件清单) · [快速使用](#快速使用)
+- [安全边界](#安全边界) · [功能概览](#210-功能概览) · [文件清单](#文件清单) · [快速使用](#快速使用)
 - [控制面板](#控制面板) · [rules.json](#rulesjson) · [自定义背景（本地）](#自定义背景本地)
-- [交叉淡化与背景隐藏（当前实现）](#交叉淡化与背景隐藏当前实现) · [config.json](#configjson) · [日志排查](#日志排查) · [重新构建与测试](#重新构建与测试) · [版本与哈希](#版本与哈希2026-12-20)
+- [交叉淡化与背景隐藏（当前实现）](#交叉淡化与背景隐藏当前实现) · [config.json](#configjson) · [日志排查](#日志排查) · [重新构建与测试](#重新构建与测试) · [版本与哈希](#版本与哈希2026-12-26)
 
 ## 安全边界
 
@@ -20,12 +22,15 @@
 
 更多说明见 [合规与风险.md](文档/合规与风险.md) 与 [参考与致谢.md](文档/参考与致谢.md)。
 
-## 2.0.0 功能概览
+## 2.1.0 功能概览
 
 - **条件驱动**：支持 Buff、回合开始、回合结束转化、技能释放（含指定硬币）和 always 规则；按 `priority` 取最高。除 `always` 与 `skill_use` 外，其余条件只要当前不再满足就经 `release_hold_ms` 释放。
+- **适配 2026-12-24 游戏更新**：新版把 GameAssembly 的 IL2CPP C API 导出名混淆成随机 11 字符名称。插件启动时从 `UnityPlayer.dll` 的 `LoadIl2CPP` 读取 234 个名称顺序，恢复标准 API 映射，不依赖旧导出名或硬编码 RVA。
+- **淡入淡出独立可调**：`fade_out_ms` 控制旧层渐隐，`fade_in_ms` 控制新层渐显；两者可各填 **0–5000 的任意整数毫秒**，同一过渡同时开始、各自独立计时。官方→自定义只用淡入；自定义→官方只用淡出；官方↔官方、自定义↔自定义两侧都用。0=该方向无淡化。
+
 - **直接交接**：当前规则失效但还有其它 live 规则时，直接切到下一个背景，不先恢复原关卡背景；全部 live 规则都失效才恢复 base。
-- **持久条件候选延迟**：本次评估的最佳候选若是持续保持型条件（`always`、Buff/回合类条件、或 `skill_use` 的 `mode=battle`），且它不是当前已锁定的规则，就暂缓 **0.25 秒**再切；不检查距上次切换的时间，也不记次数。暂缓期间保持上一张背景，`skill_only`/`coin_only` 等临时技能条件仍可立即切换；0.5 秒到期后允许一次候选，成功切换后复位。
-- **全部切换 alpha 交叉淡化**：官方↔自定义、自定义↔自定义、官方↔官方均在 450ms（示例值）内让旧背景 alpha `1→0`、新背景 `0→1`。不再经过黑屏。
+- **持久条件候选延迟**：本次评估的最佳候选若是持续保持型条件（`always`、Buff/回合类条件、或 `skill_use` 的 `mode=battle`），且它不是当前已锁定的规则，就暂缓 **0.25 秒**再切；不检查距上次切换的时间，也不记次数。暂缓期间保持上一张背景，`skill_only`/`coin_only` 等临时技能条件仍可立即切换；0.25 秒到期后允许一次候选，成功切换后复位。
+- **全部切换 alpha 交叉淡化**：旧背景 alpha `1→0` 与新背景 `0→1` 在同一过渡中分别按 `fade_out_ms` / `fade_in_ms` 独立计时；默认淡出 150ms、淡入 450ms，可分别改为 0–5000 的任意整数。不再经过黑屏。
 - **本地自定义背景**：`target_map` 可填 `!custom_...`；导入 JSON 与图片后在官方客户端本地创建 SpriteRenderer 图层，不联网。
 - **隐藏原地图完整**：切到自定义背景后，原 `BattleMapPreset` 下所有 Renderer（SpriteRenderer、MeshRenderer 等）都被禁用，避免建筑残留；切回前先恢复，避免地图缓存留下 alpha0。
 - **热重载**：保存 rules/config 后由 `runtime_rules.tsv` 在约 0.5s 内应用到已注入插件，无需重启游戏。
@@ -45,9 +50,9 @@
 | `custom_backgrounds/` | 导入的自定义背景（layout.tsv / layer_*.raw）；不随包附带示例 |
 | `README_使用说明.md` | 本文件 |
 | `LICENSE`、`THIRD_PARTY_LICENSES.txt` | MIT 项目许可；MinHook 等第三方许可 |
-| `logs/loader.log`、`logs/native.log` | 控制面板→注入日志、原生插件诊断日志 |
+| `logs/loader.log`、`logs/native.log` | 控制面板→注入日志、原生插件诊断日志；不随包附带历史日志 |
 | `源码/` | C 原生源码、C# 控制面板、测试与 MinHook 源码 |
-| `文档/` | 合规与风险、参考与致谢 |
+| `文档/` | 验证记录、证据、合规与风险、参考与致谢、公开分发说明 |
 
 ## 快速使用
 
@@ -55,7 +60,7 @@
 2. 双击 `BattleSceneSwitch.exe` 打开控制面板。默认 `enable`/`auto_inject` 为 true，检测到游戏窗口且 `GameAssembly.dll` 就绪后自动注入；也可以先开游戏，再开面板。
 3. 进入普通战斗，在“状态总览”确认 **原生模块 = 已连接**。`logs/native.log` 出现 `READY：初始化完成，6 个钩子已启用` 表示原生初始化成功。
 4. 首次安装的 `rules.json` 只有 1 条 `default_rule` 占位规则，关键字段为中文“请填写：…”。在“规则工坊”把 `personality_id`、`condition.skill_id`、`target_map` 换成实际值后点“校验”→“保存并应用”。
-5. 查看技能 ID：在“运行设置”保持“记录每次技能释放”开启，放一次技能，再到日志中找 `skill observed：… actorOrigin=... skillID=...`。
+5. 查看技能 ID：在“运行设置”保持“记录每次技能释放”开启，放一次技能，再到日志中找 `skill observed：… actorOrigin=... skillID=...`。`10415` / `1041506` 只是历史示例，不是默认配置。
 6. 退出并卸载：右键系统托盘图标→“退出并卸载 DLL”，或在“兼容与许可”页点同名按钮。它会先恢复原背景、解除全部钩子，再由控制面板远程 FreeLibrary；无需退出游戏。要彻底移除，退出游戏后删除整个程序文件夹即可。
 7. 关闭窗口（X）默认只隐藏到托盘，插件继续运行；可在“运行设置”关闭 `minimize_to_tray`，让关闭窗口走卸载流程。第二次启动 EXE 会唤回已有窗口（单实例）。
 
@@ -110,7 +115,7 @@
 2. 无 active 时：如果不在失败重试冷却中，则捕获当前地图为 base 并 acquire 候选。
 3. 有 active 时：只有更高 priority 的 live 候选能覆盖；同/低优先级不会覆盖。
 4. 当前规则失效满 `release_hold_ms` 后：**如果还有 live 规则，直接 `direct handoff` 到它**，不先恢复 base；没有任何 live 规则时才 release 回初始 base 地图。
-   - **持久条件候选延迟**：如果最佳候选属于“持续保持型”（`always`、`has_active_buff`、三个 `round_*` 条件、`round_end_buff_transition`，以及 `skill_use` 的 `mode=battle`），且不是当前已锁定规则，就先暂缓 0.5 秒。等待期间所有持续保持型候选都不参与选择，`skill_only` / `coin_only` 等临时技能条件命中仍可立即切换；0.25 秒到期后允许一次持续候选，成功切换后复位。当前锁定的就是该规则且仍 live 时不会重复延迟。
+   - **持久条件候选延迟**：如果最佳候选属于“持续保持型”（`always`、`has_active_buff`、三个 `round_*` 条件、`round_end_buff_transition`，以及 `skill_use` 的 `mode=battle`），且不是当前已锁定规则，就先暂缓 0.25 秒。等待期间所有持续保持型候选都不参与选择，`skill_only` / `coin_only` 等临时技能条件命中仍可立即切换；0.25 秒到期后允许一次持续候选，成功切换后复位。当前锁定的就是该规则且仍 live 时不会重复延迟。
 5. 新战斗/离开战斗会清空 active、base 与各匹配状态。
 6. 失败后 5 秒重试；重试期间跳过交叉淡化，避免反复闪屏。
 
@@ -123,14 +128,18 @@
 1. “规则工坊”→“导入自定义背景”，确认素材授权与客户端修改风险。
 2. 选择含一个地图 JSON 与其引用图片的文件夹（JSON 字段：`Name` 必须 `!custom_` 开头，`Walls`/`Floors` 为对象数组，每项含 `Image` 和 `Position`/`Rotation`/`Scale`）。
 3. 插件校验 JSON、路径边界（仅 png/jpg/jpeg，拒绝越界）后，把 JSON 和引用图复制到 `custom_backgrounds/<Name>/`，并生成 `layout.tsv` 与 `layer_*.raw`（RGBA）。
-4. 导入成功只显示并把名称复制到剪贴板。在已有规则中把 `target_map` 设为该名称（如 `!custom_religion`），或手工插入模板后填写。
+4. 导入成功只显示并把名称复制到剪贴板，**不会自动添加 always 规则**。在已有规则中把 `target_map` 设为该名称（如 `!custom_religion`），或手工插入模板后填写。
 5. 显示：原生通过 UnityEngine GameObject/Transform/SpriteRenderer/Sprite/Texture2D 创建层；Unity 6 的 Texture2D 必须用 `Texture2D(width,height,TextureFormat.RGBA32,mipChain=false)`，否则 raw 大小与 mip 链不符会报 `LoadRawTextureData: not enough data`。图层对象名就是 JSON 原 Name。
 6. 移除：让规则不再使用该名字，退出游戏后删除 `custom_backgrounds/<Name>/`。显示失败会写 `custom background` 开头日志并每 5 秒重试。
 7. 自定义背景属于客户端修改，素材授权与风险自担，详见 `合规与风险.md`。
 
 ## 交叉淡化与背景隐藏（当前实现）
 
-- `fade_out_ms` / `fade_in_ms` 保留六档 `0/50/150/450/1000/2000 ms`，保存时归整到最近档位。**直接交叉淡化总时长 = max(有效淡出值, 有效淡入值)**；两者都是 0 时直接切换、不做 alpha 渐变。
+- **淡出与淡入独立计时**：`fade_out_ms` 控制旧层 alpha `1→0`，`fade_in_ms` 控制新层 alpha `0→1`；都可填写 **0–5000 的任意整数毫秒**并原样保留（不再归整到六档）。两者从同一时刻开始，过渡在两者都完成后收尾，不再把同一进度同时用于两边。
+  - 官方→自定义：旧官方图是底图，只用 `fade_in_ms`；
+  - 自定义→官方：新官方图在旧自定义层下方，只用 `fade_out_ms`；
+  - 官方↔官方、自定义↔自定义：两侧同时渐隐/渐显，各用各自时长。
+  - 对应方向填 0 时该方向无淡化；两边都为 0 时直接切换。名字是历史沿用，现在不是“先黑再回来”。
 - **官方→自定义**：旧官方图保持在下面，新自定义 SpriteRenderer 的 alpha 0→1，完成后隐藏旧图。
 - **自定义→官方**：新官方图在下层，旧自定义 alpha 1→0，完成后销毁旧层。
 - **自定义→自定义**：旧层保留在 `g_xfade_old_*`，新层 0→1、旧层 1→0，完成销毁旧层。
@@ -169,8 +178,8 @@
 | `poll_ms` | 1000 | 200–5000 | 控制面板检查进程/日志的间隔 |
 | `native_poll_ms` | 120 | 0–5000 | 原生评估间隔；0 = 每个游戏帧 |
 | `release_hold_ms` | 2000 | 0–10000 | 条件失效后等待多久释放 |
-| `fade_out_ms` | 150 | 0–5000 | 归整到六档；与 fade_in 一起决定交叉淡化总时长（取 max） |
-| `fade_in_ms` | 450 | 0–5000 | 同上 |
+| `fade_out_ms` | 150 | 0–5000 | 旧层渐隐时长，任意整数毫秒，独立于 fade_in；0=该方向无淡化 |
+| `fade_in_ms` | 450 | 0–5000 | 新层渐显时长，任意整数毫秒，独立于 fade_out；0=该方向无淡化 |
 | `reload_on_change` | true | bool | rules.json 外部修改后自动校验并应用 |
 | `log_skills` | true | bool | 日志记录每次技能开始的 actorOrigin/skillID |
 | `minimize_to_tray` | true | bool | 关闭窗口时隐藏到托盘；false 时关闭窗口走退出并卸载 DLL |
@@ -204,8 +213,6 @@
 
 **Q：注入成功但放技能不换图？** 确认总开关开启、占位规则已替换并通过校验；日志中 `skill observed` 的 actorOrigin/skillID 要与规则一致，角色为友方(`ally=1`)；看 `skill_use matched` 是否出现。
 
-**Q：为什么 skill 结束后回到背景？** `always` 永远成立：skill 规则失效后若只有 always，会先等 0.5 秒（`fallback guard`）再切回它。要看释放效果只启用会失效的规则；也可在日志搜索 `RELEASED` / `direct handoff`。释放等待由 `release_hold_ms` 控制。
-
 **Q：不知道 target_map？** 在战斗中确认“原生模块=已连接”，用状态页的“查询当前地图”复制当前 map preset 名（不要加 `BattleMapPreset_` 前缀）。未注入/未进战斗会明确提示。
 
 **Q：改规则没反应？** 确认“保存并应用”的绿色提示，并在 native.log 找 `runtime reload`。原生约 0.5 秒检查一次。若改了总开关变 enabled=0，插件会暂停。
@@ -216,11 +223,9 @@
 
 **Q：多次双击会开多个面板吗？** 不会，单实例互斥量会把已有窗口唤回前台，第二进程立即退出。
 
-**Q：可以和其他插件同时用吗？** 未做联合运行验证；出现异常先只保留一个。
-
 ### 可调常量（源码级）
 
-`PERSISTENT_DELAY_MS`（默认 500）在 `源码/src/battlesceneswitch.c` 顶部，不是 `config.json` 设置；延迟无额外时间窗口或次数条件。
+`PERSISTENT_DELAY_MS`（默认 250）在 `源码/src/battlesceneswitch.c` 顶部，不是 `config.json` 设置；延迟无额外时间窗口或次数条件。
 
 ## 重新构建与测试
 
@@ -233,11 +238,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\源码\build.ps1
 
 产物写到程序目录的 `battlesceneswitch.dll` 与 `BattleSceneSwitch.exe`。详情见 [源码说明](源码/README_源码说明.md)。
 
-## 版本与哈希（2026-12-20）
+## 版本与哈希（2026-12-26）
 
 | 文件 | 大小 | SHA-256 |
 |---|---:|---|
-| `battlesceneswitch.dll` | 141,824 B | `407C3D9F1AA1B35384788CCB65D936714BA299C95E5D0F0136B3CA73788DFA1B` |
-| `BattleSceneSwitch.exe` | 93,696 B | `30D1D898BD01EB4E5DC85505FF6B68627400AF83B927A86B01B2217BAD9C3262` |
+| `battlesceneswitch.dll` | 155,648 B | `6987D30BEC3377C530E23BECA5E9EA6AD7ABAD96336A1F209FC8D5D9F87ACB00` |
+| `BattleSceneSwitch.exe` | 95,232 B | `04128A4AFA183A62EF74C360ADF4F56B8BFFC83C23B2995C8EB701EC4B77FC45` |
 
-验证环境：Unity 6000.3.12f1，GameAssembly.dll 2026-12-17，SHA-256 `0338C182550141A9030127545F20225DF53F195E541839CF1FC6EAABB43AC236`，IL2CPP metadata v39。
+验证环境：Unity 6000.3.12f1，GameAssembly.dll 2026-12-24（Steam buildid 27565855），SHA-256 `B3CEB74B9B349D691272F5B8456AAC02EAEA2859C9DD50C7720BAC4905EA59A1`，IL2CPP metadata v39。
